@@ -15,6 +15,7 @@ const els = {
   toast: $('toast'),
   dialog: $('dialog'),
   dragChip: $('drag-chip'),
+  dragKeep: $('drag-keep'),
   scroll: $('scroll'),
   scrollFloor: $('scroll-floor'),
 };
@@ -117,7 +118,9 @@ const isActive = live => !!live && live.active && live.windowId === windowId;
 
 function render() {
   if (!layout || !runtime) return;
-  if (editing || drag) {
+  // A drag holds off re-rendering, so rows don't move under the pointer,
+  // unless it has switched spaces on the way (see hoverSpace).
+  if (editing || (drag && !drag.live)) {
     dirty = true;
     return;
   }
@@ -146,6 +149,7 @@ function render() {
     if (row) startRename(row);
   }
   applyReveal();
+  if (drag) keepDragSource();
 }
 
 // A folder found in the command bar: scrolled to and highlighted for a moment.
@@ -1580,12 +1584,47 @@ function showDragging(on) {
   if (drag.keys) for (const r of selectableRows()) if (drag.keys.has(keyOf(r))) r.classList.add('drag-src');
 }
 
+// Holding a drag over another space's icon switches to that space, so the
+// item can be dropped in place there. The sidebar then re-renders mid-drag,
+// which would take the dragged row out of the page; Chrome sends dragend to
+// that row, so it's kept, hidden, to still hear it.
+const SPACE_HOVER_MS = 600;
+let hoverSpace = null; // { id, timer }
+
+function hoverOverSpace(id) {
+  if (hoverSpace?.id === id) return;
+  clearSpaceHover();
+  if (!id || id === currentSpace().id) return;
+  hoverSpace = { id, timer: setTimeout(() => {
+    if (!drag || hoverSpace?.id !== id) return;
+    drag.live = true;
+    send({ type: 'switchSpace', windowId, spaceId: id });
+  }, SPACE_HOVER_MS) };
+}
+
+function clearSpaceHover() {
+  if (hoverSpace) clearTimeout(hoverSpace.timer);
+  hoverSpace = null;
+}
+
+function keepDragSource() {
+  if (!drag.src.isConnected) els.dragKeep.append(drag.src);
+  if (indicator && !indicator.el.isConnected) indicator = null;
+  if (document.body.classList.contains('dragging')) showDragging(true);
+}
+
+// In case dragend never arrives: the mouse moving again means the drag is over.
+document.addEventListener('mousemove', () => {
+  if (drag?.live) endDrag();
+});
+
 // Esc cancels a drag at once, but dragend only comes after macOS slides the
 // drag image back, which takes a while. The cancel sends a dragleave with
 // nowhere to go first, as does leaving the panel, so drop the drag look then.
 // If the drag comes back in, dragover brings it back.
 document.addEventListener('dragleave', e => {
   if (!drag || e.relatedTarget) return;
+  clearSpaceHover();
   clearIndicator();
   showDragging(false);
 });
@@ -1593,6 +1632,7 @@ document.addEventListener('dragleave', e => {
 document.addEventListener('dragover', e => {
   if (drag && !document.body.classList.contains('dragging')) showDragging(true);
   const drop = computeDrop(e);
+  hoverOverSpace(drop?.target.zone === 'space' ? drop.target.spaceId : null);
   if (!drop) {
     clearIndicator();
     return;
@@ -1720,7 +1760,9 @@ function cancelSpaceHold() {
 
 function endDrag() {
   clearIndicator();
+  clearSpaceHover();
   drag = null;
+  els.dragKeep.replaceChildren();
   showDragging(false);
   if (dirty) refresh();
 }
