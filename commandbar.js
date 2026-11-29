@@ -94,6 +94,10 @@ function commands() {
     ...cmd(true, 'Extensions', '⚙', 'open-page', { arg: 'chrome://extensions', keys: 'manage' }),
     ...cmd(true, 'Keyboard Shortcuts', '⌨', 'open-page', { arg: 'chrome://extensions/shortcuts', keys: 'extension keys' }),
     ...cmd(true, 'Settings', '⚙', 'open-page', { arg: 'chrome://settings', keys: 'preferences' }),
+    ...cmd(true, 'Manage Chrome Profiles', '☺', 'open-page', { arg: 'chrome://profile-picker', keys: 'people accounts switch user' }),
+    ...cmd(true, 'Sync Settings', '⟳', 'open-page', { arg: 'chrome://settings/syncSetup', keys: 'google account preferences', extra: true }),
+    ...cmd(true, 'On Startup Settings', '⏻', 'open-page', { arg: 'chrome://settings/onStartup', keys: 'continue where you left off reopen tabs restore preferences', extra: true }),
+    ...cmd(true, 'Appearance Settings', '◐', 'open-page', { arg: 'chrome://settings/appearance', keys: 'side panel left right theme preferences', extra: true }),
     ...cmd(true, 'Import from Arc…', '⇩', 'open-page', { arg: chrome.runtime.getURL('import.html'), keys: 'arc browser bookmarks spaces export migrate', extra: true }),
   ];
 }
