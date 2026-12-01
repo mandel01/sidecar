@@ -28,6 +28,7 @@ export const DEFAULT_SETTINGS = {
   googleSuggest: true,     // command bar asks Google for suggestions as you type
   smartSpaceRules: [],     // Smart Spaces: [{ site: 'zoom.us', spaceId }], first match wins
   syncTitles: true,        // page titles go into the synced layout; off saves sync space
+  pinPolls: false,         // scheduling polls opened go into the Polls folder for 30 days
 };
 
 // Sidecar's newtab.html can show up under either URL.
@@ -55,7 +56,11 @@ function normalizeNodes(nodes) {
     if (n.type === 'split') {
       return { id: n.id, type: 'split', children: normalizeNodes(n.children).filter(c => c.type === 'tab') };
     }
-    return { id: n.id, type: 'tab', url: String(n.url || ''), title: String(n.title || ''), customTitle: String(n.customTitle || '') };
+    return {
+      id: n.id, type: 'tab', url: String(n.url || ''), title: String(n.title || ''), customTitle: String(n.customTitle || ''),
+      // When it went into the Polls folder (see pinPolls).
+      ...(Number(n.pollAdded) > 0 ? { pollAdded: Number(n.pollAdded) } : {}),
+    };
   }));
 }
 

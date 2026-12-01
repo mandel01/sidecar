@@ -65,6 +65,7 @@ function normalizeRuntime(r = {}) {
     muteMode: !!r.muteMode,              // Mute All Tabs is on: tabs start muted until Unmute All
     stale: Array.isArray(r.stale) ? r.stale : [], // bindings waiting to be re-matched after restart
     lastSpaceId: r.lastSpaceId || null,
+    pollsSeen: r.pollsSeen || {},        // poll key -> when it was put in the Polls folder (see routePoll)
     // + size, titleBytes (see pushSync), syncedRev (see takeRemote), conflict (see askAboutRemote)
     sync: r.sync || { status: 'pending', at: 0, error: '', bytes: 0 },
     bookmarks: r.bookmarks || { enabled: false, folderId: null, at: 0, error: '' }, // mirror to Other Bookmarks
@@ -2417,6 +2418,7 @@ chrome.tabs.onCreated.addListener(tab => mutate(async s => {
   if (Date.now() < reconcileUntil) rec.fresh = true;
   insertRecordAt(s, rec, after, after ? 'after' : 'start');
   scheduleGroups(tab.windowId);
+  if (!rec.fresh && await routePoll(s, rec, tab, tabUrl(tab))) return;
   // Maybe a link from another app, for Smart Spaces. New Tabs never are.
   if (Date.now() >= browserStartUntil && !isNewTabUrl(tabUrl(tab))) setTimeout(() => smartCheck(tab.id), SMART_CHECK_MS);
 }));
@@ -2459,6 +2461,119 @@ async function smartRoute(s, rec, tab, url) {
   scheduleGroups(tab.windowId);
 }
 
+// ---------------------------------------------------------------------------
+// Polls folder (Settings → pinPolls): a scheduling poll opened in a tab goes
+// into the folder named Polls, newest at the bottom, in whichever space that
+// folder is in, and is deleted after 30 days there. Without one, a Polls
+// folder is made at the bottom of the first space.
+
+const POLL_DAYS = 30;
+const DAY_MS = 86400_000;
+
+// [host, how to get the poll's id from the URL]. Only poll pages themselves,
+// not the sites' home pages or dashboards.
+const POLL_SITES = [
+  [/(^|\.)doodle\.com$/, u => u.pathname.match(/^\/(?:meeting\/(?:participate|organize)\/id|poll|group-poll\/(?:participate|organize)|sign-up-sheet\/(?:participate|organize))\/([\w-]+)/)?.[1]],
+  [/(^|\.)when2meet\.com$/, u => u.search.match(/^\?(\d+-\w+)/)?.[1]],
+  [/^(outlook\.office\.com|outlook\.office365\.com|outlook\.live\.com|findtime\.microsoft\.com)$/, u => /\/findtime\//i.test(u.pathname) || u.hostname.startsWith('findtime') ? (u.pathname + u.search).replace(/\/$/, '') || null : null],
+  [/(^|\.)whenisgood\.net$/, u => u.pathname.match(/^\/([a-z0-9]{5,})(?:\/|$)/i)?.[1]],
+  [/(^|\.)rallly\.co$/, u => u.pathname.match(/^\/(?:invite|poll|p)\/([\w-]+)/)?.[1]],
+  [/(^|\.)lettucemeet\.com$/, u => u.pathname.match(/^\/l\/([\w-]+)/)?.[1]],
+  [/(^|\.)crab\.fit$/, u => u.pathname.match(/^\/([a-z0-9-]+-\d{4,})\/?$/i)?.[1]],
+  [/(^|\.)xoyondo\.com$/, u => u.pathname.match(/^\/(?:dp|ap)\/([\w-]+)/)?.[1]],
+];
+const NOT_WHENISGOOD = new Set(['create', 'about', 'login', 'logout', 'signup', 'pricing', 'contact', 'privacy', 'terms']);
+
+// The same key for each of a poll's pages ('0:abc123' for a Doodle poll),
+// else null.
+function pollKey(url) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  if (!/^https?:$/.test(u.protocol)) return null;
+  const host = u.hostname.replace(/^www\./, '');
+  const i = POLL_SITES.findIndex(([site]) => site.test(host));
+  const id = i >= 0 && POLL_SITES[i][1](u);
+  if (!id || (host.endsWith('whenisgood.net') && NOT_WHENISGOOD.has(id.toLowerCase()))) return null;
+  return `${i}:${id}`;
+}
+
+// The first folder named Polls, by space then from the top.
+function findPollsFolder(s) {
+  for (const sp of s.layout.spaces) {
+    let folder = null;
+    walk(sp.pinned, n => { if (!folder && n.type === 'folder' && n.name.trim().toLowerCase() === 'polls') folder = n; });
+    if (folder) return { folder, spaceId: sp.id };
+  }
+  return null;
+}
+
+// A newly loaded unpinned tab on a poll: into the Polls folder, following it
+// to that space if it's the tab in front. Each poll goes in once per computer
+// (so one taken out of the folder stays out), and not if it's pinned already.
+async function routePoll(s, rec, tab, url) {
+  if (!s.layout.settings.pinPolls || rec.splitId) return false;
+  const key = pollKey(url);
+  if (!key || s.runtime.pollsSeen[key]) return false;
+  let pinned = false;
+  walk([...s.layout.favorites, ...s.layout.spaces.flatMap(sp => sp.pinned)], n => {
+    if (n.type === 'tab' && pollKey(n.url) === key) pinned = true;
+  });
+  if (pinned) return false;
+  s.runtime.pollsSeen[key] = Date.now();
+  // Filed as it starts loading, before the tab has the poll's address or title.
+  if (!sameUrl(rec.url, url)) Object.assign(rec, { url, title: '' });
+  let f = findPollsFolder(s);
+  if (!f) {
+    const sp = s.layout.spaces[0];
+    const folder = { id: uid(), type: 'folder', name: 'Polls', collapsed: false, children: [] };
+    sp.pinned.push(folder);
+    f = { folder, spaceId: sp.id };
+  }
+  delete rec.smartLearnUntil; // not a move to learn a Smart Spaces rule from
+  await move(s, { kind: 'tab', id: rec.id }, { zone: 'pinned', spaceId: f.spaceId, refId: f.folder.id, position: 'inside' });
+  const node = f.folder.children[f.folder.children.length - 1];
+  if (node && node.type === 'tab') node.pollAdded = Date.now();
+  if (tab.active) await switchSpace(s, tab.windowId, f.spaceId);
+  scheduleGroups(tab.windowId);
+  return true;
+}
+
+// On the archive alarm: polls 30 days in the Polls folder are deleted (one
+// that's open is unpinned instead, and then archives like any tab), and
+// forgotten, so opening one again files it again. Anything
+// put in the folder some other way, such as by dragging, counts from when
+// this first sees it there.
+async function prunePolls(s) {
+  const now = Date.now();
+  for (const [key, at] of Object.entries(s.runtime.pollsSeen)) {
+    if (now - at > 2 * POLL_DAYS * DAY_MS) delete s.runtime.pollsSeen[key];
+  }
+  if (!s.layout.settings.pinPolls) return;
+  const f = findPollsFolder(s);
+  if (!f) return;
+  for (const n of [...f.folder.children]) {
+    if (n.type !== 'tab') continue;
+    if (!n.pollAdded) { n.pollAdded = now; continue; }
+    if (now - n.pollAdded < POLL_DAYS * DAY_MS) continue;
+    // Opened again later (sent out again, say), it goes back in for another 30 days.
+    delete s.runtime.pollsSeen[pollKey(n.url)];
+    if (s.runtime.bindings[n.id]) await move(s, { kind: 'pinned', id: n.id }, { zone: 'unpinned', spaceId: f.spaceId, position: 'start' });
+    else await deleteNode(s, n.id);
+  }
+}
+
+// A tab already open going to a poll: filed as soon as it starts loading,
+// rather than when the page arrives (tabs.onUpdated, which still catches
+// polls reached by redirect).
+chrome.webNavigation?.onBeforeNavigate.addListener(({ tabId, frameId, url }) => {
+  if (frameId !== 0 || !pollKey(url)) return;
+  mutate(async s => {
+    const rec = recordForTab(s, tabId);
+    const tab = rec && !rec.fresh && await chrome.tabs.get(tabId).catch(() => null);
+    if (tab && await routePoll(s, rec, tab, url)) delete rec.smartUntil;
+  });
+});
+
 chrome.tabs.onRemoved.addListener((tabId, info) => {
   const now = Date.now();
   for (const [id, t] of recentlyRemoved) if (now - t > 5000) recentlyRemoved.delete(id);
@@ -2490,6 +2605,10 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
       if (change.url && rec.fresh && Date.now() < reconcileUntil && tryClaim(s, tab, rec)) return;
       rec.url = tab.url || rec.url;
       rec.title = tab.title || rec.title;
+      if (change.url && !rec.fresh && await routePoll(s, rec, tab, change.url)) {
+        delete rec.smartUntil;
+        return;
+      }
       if (change.url && rec.smartUntil) {
         const waiting = Date.now() < rec.smartUntil;
         delete rec.smartUntil;
@@ -2602,6 +2721,7 @@ chrome.alarms.onAlarm.addListener(alarm => {
       s.runtime.stale = [];
       for (const r of s.runtime.tabs) delete r.fresh;
     }
+    await prunePolls(s);
     const hours = Number(s.layout.settings.archiveHours);
     if (!hours || hours <= 0) return;
     const limit = hours * 3600_000;

@@ -1213,6 +1213,9 @@ function openSettingsDialog(section) {
       <div class="actions" style="margin-top:6px">
         <button type="button" class="btn" data-act="add-rule">Add rule</button>
       </div>
+      <label class="check"><input type="checkbox" name="pinPolls"> Pin scheduling polls in a Polls folder</label>
+      <p>Doodle, When2meet, Outlook scheduling polls and the like go into the folder named Polls when you open them (one is made in the first space if there isn’t one), and each is deleted after 30 days there.</p>
+      <p class="poll-warning" style="color:var(--danger)" hidden></p>
 
       <h3 class="sync-heading">Sync</h3>
       <p>Spaces, pinned tabs, folders, favorites and settings sync through your Chrome account. Unpinned tabs stay on each computer.</p>
@@ -1261,6 +1264,7 @@ function openSettingsDialog(section) {
         syncTitles: f.elements.syncTitles.checked,
         groupTabsBySpace: f.elements.groupTabsBySpace.checked,
         googleSuggest: f.elements.googleSuggest.checked,
+        pinPolls: f.elements.pinPolls.checked,
         smartSpaceRules: [...dlg.querySelectorAll('.smart-rule')]
           .map(r => ({ site: r.querySelector('input').value.trim(), spaceId: r.querySelector('select').value }))
           .filter(r => r.site),
@@ -1276,6 +1280,19 @@ function openSettingsDialog(section) {
   f.elements.syncTitles.checked = st.syncTitles !== false;
   f.elements.groupTabsBySpace.checked = st.groupTabsBySpace;
   f.elements.googleSuggest.checked = st.googleSuggest;
+  f.elements.pinPolls.checked = !!st.pinPolls;
+  // More than one folder named Polls: say which one polls will go in.
+  const pollWarning = d.querySelector('.poll-warning');
+  const showPollWarning = () => {
+    const where = [];
+    for (const sp of layout.spaces) {
+      walk(sp.pinned, n => { if (n.type === 'folder' && n.name.trim().toLowerCase() === 'polls') where.push(sp.name); });
+    }
+    pollWarning.hidden = !f.elements.pinPolls.checked || where.length < 2;
+    pollWarning.textContent = `You have ${where.length} folders named Polls (in ${[...new Set(where)].join(', ')}). New polls go into the first one in ${where[0]}, and only that one is cleared after 30 days. Rename or delete the others.`;
+  };
+  f.elements.pinPolls.addEventListener('change', showPollWarning);
+  showPollWarning();
   const rules = d.querySelector('.smart-rules');
   const addRule = (site = '', spaceId = currentSpace().id) => {
     const row = Object.assign(document.createElement('div'), { className: 'smart-rule' });

@@ -13,7 +13,7 @@
 // is kept, so things deleted on one come back.
 
 const FIELDS = {
-  tab: ['url', 'customTitle'],
+  tab: ['url', 'customTitle', 'pollAdded'],
   folder: ['name', 'collapsed'],
   split: [],
   space: ['name', 'icon', 'color'],
@@ -169,7 +169,7 @@ export function mergeLayouts(base, local, remote) {
     const f = k.fields;
     if (k.kind === 'folder') return { id, type: 'folder', name: f.name, collapsed: !!f.collapsed, children: build(`folder:${id}`) };
     if (k.kind === 'split') return { id, type: 'split', children: build(`split:${id}`) };
-    return { id, type: 'tab', url: f.url, title: k.title, customTitle: f.customTitle || '' };
+    return { id, type: 'tab', url: f.url, title: k.title, customTitle: f.customTitle || '', ...(f.pollAdded ? { pollAdded: f.pollAdded } : {}) };
   });
 
   const ls = local.settings || {}, rs = remote.settings || {}, bs = base?.settings || {};
