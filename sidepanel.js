@@ -987,6 +987,16 @@ const syncUsed = () => Math.max(runtime?.sync?.size || 0, runtime?.sync?.bytes |
 function renderSyncBanner() {
   const banner = $('sync-banner');
   const sync = runtime?.sync || {};
+  if (sync.conflict) {
+    const text = Object.assign(document.createElement('span'), { className: 'text' });
+    const choose = Object.assign(document.createElement('a'), { textContent: 'Choose' });
+    choose.addEventListener('click', openSyncConflictDialog);
+    text.append('Sync is paused: another computer sent changes that may undo some of yours. ', choose);
+    banner.replaceChildren(text);
+    banner.className = 'over';
+    banner.hidden = false;
+    return;
+  }
   const used = syncUsed();
   const pct = Math.round(used / SYNC_LIMIT * 100);
   const over = sync.status === 'over' || used > SYNC_LIMIT;
@@ -1017,6 +1027,54 @@ function renderSyncBanner() {
   }
   banner.className = over ? 'over' : '';
   banner.hidden = false;
+}
+
+// Saves spaces, pinned tabs, favorites and settings as a file (Settings → Export).
+async function exportBackup() {
+  const data = await send({ type: 'exportData' });
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `sidecar-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// Another computer's layout that Sidecar won't combine without asking: it's
+// been behind for a while, or its version of Sidecar doesn't say what it was
+// built from (see takeRemote in background.js).
+function openSyncConflictDialog() {
+  const c = runtime?.sync?.conflict;
+  if (!c) return;
+  const date = t => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  const why = c.remoteBase
+    ? `Another computer sent its changes, but it hadn’t synced since ${date(c.remoteBase)}, so it may not have seen your recent changes.`
+    : 'Another computer sent its changes, but it’s running an older version of Sidecar, so it can’t say which of your changes it had seen.';
+  const combine = c.baseRev
+    ? `Keeps the changes made on both computers.${c.removed ? ` The other computer deleted ${c.removed} pinned ${c.removed === 1 ? 'item' : 'items'} you have here, which would go.` : ''}`
+    : 'Keeps everything from both computers. Anything deleted on just one of them comes back.';
+  openDialog(`
+    <form method="dialog" class="sync-conflict">
+      <h2>Sync needs your choice</h2>
+      <p>${escapeHtml(why)} Sync is paused until you choose.</p>
+      <div class="backup"><button type="button" class="btn" data-act="backup">Export My Current Settings as Backup</button></div>
+      <div class="choices">
+        <button class="btn primary" value="combine">Combine Both</button>
+        <p>${escapeHtml(combine)}</p>
+        <button class="btn" value="mine">Keep This Computer’s</button>
+        <p>Every computer gets this one’s spaces, pinned tabs, favorites and settings. The other computer’s changes are dropped.</p>
+        <button class="btn" value="theirs">Use Theirs</button>
+        <p>This computer takes the other one’s. Changes made here that it hadn’t seen are dropped.</p>
+      </div>
+      <div class="actions">
+        <span class="spacer"></span>
+        <button class="btn" value="later" formnovalidate>Later</button>
+      </div>
+    </form>`, value => {
+    if (['mine', 'theirs', 'combine'].includes(value)) send({ type: 'resolveSync', choice: value });
+  }).querySelector('[data-act="backup"]').addEventListener('click', e => {
+    exportBackup().then(() => { e.target.textContent = 'Backup Saved to Downloads'; });
+  });
 }
 
 // Roughly how much of the synced data each space and Favorites account for:
@@ -1137,7 +1195,8 @@ function openSettingsDialog(section) {
   const used = kb(syncUsed());
   const syncText = sync.status === 'ok' ? `Synced ${timeAgo(sync.at)} ago`
     : sync.status === 'over' ? `Sync is paused: ${used} is over Chrome’s 100 KB limit. Delete some pinned tabs or favorites, or turn off syncing page titles.`
-    : sync.status === 'error' ? `Sync error: ${sync.error}` : 'Waiting to sync…';
+    : sync.status === 'error' ? `Sync error: ${sync.error}`
+    : sync.conflict ? 'Sync is paused until you choose what to keep (see the note above the space icons).' : 'Waiting to sync…';
   const d = openDialog(`
     <form method="dialog">
       <h2>Settings</h2>
@@ -1254,13 +1313,7 @@ function openSettingsDialog(section) {
         d.close();
       }
     } else if (act === 'export') {
-      const data = await send({ type: 'exportData' });
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `sidecar-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      await exportBackup();
     } else if (act === 'import') {
       file.click();
     } else if (act === 'arc') {

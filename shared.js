@@ -80,6 +80,8 @@ export function normalizeLayout(l) {
   }
   return {
     rev: Number(l.rev) || 0,
+    // The synced version this was built from (see syncmerge.js), when known.
+    ...(Number(l.base) > 0 ? { base: Number(l.base) } : {}),
     spaces: l.spaces.filter(s => s && s.id).map(s => ({
       id: s.id,
       name: String(s.name || 'Space'),

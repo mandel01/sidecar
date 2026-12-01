@@ -13,6 +13,7 @@
 
 import { uid, findNode, removeNode, walk, normalizeLayout, sameUrl, tidySplits, compactTitle, hostOf, isNewTabUrl } from './shared.js';
 import { mergeArcImport, SYNC_LIMIT } from './arcimport.js';
+import { mergeLayouts, contentKey } from './syncmerge.js';
 
 // Storage keys keep the old "vtabs" name: renaming them would orphan existing synced layouts.
 const META_KEY = 'vtabs_meta';
@@ -64,7 +65,8 @@ function normalizeRuntime(r = {}) {
     muteMode: !!r.muteMode,              // Mute All Tabs is on: tabs start muted until Unmute All
     stale: Array.isArray(r.stale) ? r.stale : [], // bindings waiting to be re-matched after restart
     lastSpaceId: r.lastSpaceId || null,
-    sync: r.sync || { status: 'pending', at: 0, error: '', bytes: 0 }, // + size, titleBytes: see pushSync
+    // + size, titleBytes (see pushSync), syncedRev (see takeRemote), conflict (see askAboutRemote)
+    sync: r.sync || { status: 'pending', at: 0, error: '', bytes: 0 },
     bookmarks: r.bookmarks || { enabled: false, folderId: null, at: 0, error: '' }, // mirror to Other Bookmarks
   };
 }
@@ -74,7 +76,7 @@ function normalizeRuntime(r = {}) {
 // so it overwrote edits from other computers. Titles still save locally and ride
 // along with the next real change.
 function layoutKey(layout) {
-  return JSON.stringify(layout, (k, v) => (k === 'rev' || k === 'title' ? undefined : v));
+  return JSON.stringify(layout, (k, v) => (k === 'rev' || k === 'base' || k === 'title' ? undefined : v));
 }
 
 async function load() {
@@ -89,8 +91,13 @@ async function load() {
     console.warn('[sidecar] could not read synced layout', e);
     remoteUnreadable = true;
   }
-  if (remote && remote.rev > s.layout.rev) s.layout = normalizeLayout(withLocalTitles(remote, s.layout));
-  else if (!got.layout && !remote) s.layout.rev = 1;
+  // First run on this computer: take what's synced. Otherwise it's combined
+  // with this computer's layout shortly (schedulePull below).
+  const firstRun = !got.layout && remote;
+  if (firstRun) {
+    s.layout = normalizeLayout(remote);
+    await markSynced(s, s.layout);
+  } else if (!got.layout) s.layout.rev = 1;
   lastLayoutKey = layoutKey(s.layout);
 
   // storage.session is cleared when the browser restarts or the extension reloads,
@@ -104,8 +111,8 @@ async function load() {
   pruneRuntime(s);
   cache = s;
   // An unreadable remote may be a newer layout still arriving: don't push over it.
-  if (remoteUnreadable) schedulePull();
-  else if (!remote || remote.rev < s.layout.rev) schedulePush();
+  if (remoteUnreadable || (remote && !firstRun)) schedulePull();
+  else if (!remote) schedulePush();
   ensureAlarm();
   scheduleAllGroups();
   if (s.runtime.bookmarks.enabled) scheduleBookmarks();
@@ -557,12 +564,14 @@ function withLocalTitles(remote, local) {
 async function pushSync(s) {
   const sync = s.runtime.sync;
   try {
-    // Another computer's newer layout may have landed before we pulled it.
+    if (sync.conflict) return; // waiting for the user to choose (see askAboutRemote)
+    // Another computer's changes may have landed before we pulled them.
     const remote = await readSyncLayout().catch(() => null);
-    if (remote && remote.rev > s.layout.rev) {
-      applyRemoteLayout(s, remote);
+    if (remote && !(await takeRemote(s, remote))) {
+      if (!sync.conflict) Object.assign(sync, { status: 'ok', at: Date.now(), error: '' });
       return;
     }
+    s.layout.base = sync.syncedRev ?? undefined;
     // Measured before saving, so the sidebar can warn as the limit nears and
     // a layout that's too big isn't sent (Chrome would refuse it anyway).
     const full = await gzipB64(JSON.stringify(s.layout));
@@ -582,6 +591,7 @@ async function pushSync(s) {
     const existing = Object.keys(await chrome.storage.sync.get(null));
     const extra = existing.filter(k => k.startsWith(CHUNK_PREFIX) && +k.slice(CHUNK_PREFIX.length) >= n);
     if (extra.length) await chrome.storage.sync.remove(extra);
+    await markSynced(s, s.layout);
     Object.assign(sync, { status: 'ok', at: Date.now(), error: '', bytes: await chrome.storage.sync.getBytesInUse(null) });
   } catch (e) {
     const msg = String(e.message || e);
@@ -589,13 +599,141 @@ async function pushSync(s) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Combining with other computers' changes (see syncmerge.js)
+//
+// Each pushed layout carries base: the synced version it was built from.
+// sync.syncedRev is the last version this computer pushed or took in, and
+// each of those is kept locally for a while (syncHistory), so when another
+// computer's layout arrives, the version both started from can be looked up
+// and both computers' changes kept.
+
+const HISTORY_INDEX = 'syncHistory';
+const HISTORY_PREFIX = 'syncHistory:';
+const HISTORY_BYTES = 3_000_000;
+const HISTORY_RECENT = 30;           // all of the newest ones; older, the last of each day
+const HISTORY_DAYS = 180;
+const STALE_MS = 7 * 86400_000;      // a computer further behind than this: ask first
+
+async function historyAdd(layout) {
+  const rev = layout.rev;
+  const { [HISTORY_INDEX]: list = [] } = await chrome.storage.local.get(HISTORY_INDEX);
+  if (list.some(h => h.rev === rev)) return;
+  const data = await gzipB64(JSON.stringify(withoutTitles(layout)));
+  list.push({ rev, bytes: data.length });
+  list.sort((a, b) => a.rev - b.rev);
+  const day = rev => new Date(rev).toDateString();
+  const drop = new Set();
+  const old = list.slice(0, -HISTORY_RECENT);
+  old.forEach((h, i) => {
+    if (Date.now() - h.rev > HISTORY_DAYS * 86400_000) drop.add(h.rev);
+    else if (old[i + 1] && day(old[i + 1].rev) === day(h.rev)) drop.add(h.rev);
+  });
+  let bytes = list.reduce((n, h) => n + (drop.has(h.rev) ? 0 : h.bytes), 0);
+  for (const h of list) {
+    if (bytes <= HISTORY_BYTES || h.rev === rev) break;
+    if (!drop.has(h.rev)) { drop.add(h.rev); bytes -= h.bytes; }
+  }
+  await chrome.storage.local.set({ [HISTORY_PREFIX + rev]: data, [HISTORY_INDEX]: list.filter(h => !drop.has(h.rev)) });
+  if (drop.size) await chrome.storage.local.remove([...drop].map(r => HISTORY_PREFIX + r));
+}
+
+async function historyGet(rev) {
+  if (rev == null) return null;
+  const key = HISTORY_PREFIX + rev;
+  const { [key]: data } = await chrome.storage.local.get(key);
+  return data ? normalizeLayout(JSON.parse(await gunzipB64(data))) : null;
+}
+
+async function markSynced(s, layout) {
+  s.runtime.sync.syncedRev = layout.rev;
+  await historyAdd(layout).catch(e => console.warn('[sidecar] sync history', e));
+}
+
+// Brings in another computer's layout. Returns whether this computer has
+// changes the synced copy lacks, so should push.
+async function takeRemote(s, remote) {
+  const sync = s.runtime.sync;
+  remote = normalizeLayout(remote);
+  // Waiting for the user's choice. Something newer (maybe already chosen on
+  // the other computer) starts over: it may combine without asking.
+  if (sync.conflict) {
+    if (remote.rev === sync.conflict.remoteRev) return false;
+    await clearConflict(s);
+  }
+  if (contentKey(remote) === contentKey(s.layout)) {
+    await markSynced(s, remote);
+    return false;
+  }
+  const seen = sync.syncedRev;
+  if (seen == null) {
+    // First sync since this version of Sidecar: as before, the newer one wins.
+    if (remote.rev > s.layout.rev) {
+      applyRemoteLayout(s, remote);
+      await markSynced(s, remote);
+      return false;
+    }
+    return true;
+  }
+  if (remote.rev === seen) return true; // already taken in; this computer has changed since
+  // The version both started from: what remote was built on, or, if remote
+  // has seen more since, the last one this computer saw.
+  const baseRev = remote.base == null ? seen : Math.min(remote.base, seen);
+  const base = await historyGet(baseRev);
+  if (base && contentKey(base) === contentKey(s.layout)) {
+    // Nothing changed here since: take it as it is.
+    applyRemoteLayout(s, remote);
+    await markSynced(s, remote);
+    return false;
+  }
+  const stale = remote.base != null && seen - remote.base > STALE_MS;
+  if (!base || remote.base == null || stale) {
+    await askAboutRemote(s, remote);
+    return false;
+  }
+  setLayout(s, mergedLayout(base, s.layout, remote).layout);
+  await markSynced(s, remote);
+  return true;
+}
+
+function mergedLayout(base, local, remote) {
+  const { layout, removed } = mergeLayouts(base, local, remote);
+  const merged = normalizeLayout(layout);
+  merged.rev = Math.max(Date.now(), remote.rev + 1);
+  return { layout: merged, removed };
+}
+
+// Combining might undo a lot here: a computer that's been off a while came
+// back, or one without this version of Sidecar synced. Sync waits until the
+// sidebar asks which to keep (resolveSync).
+async function askAboutRemote(s, remote) {
+  const sync = s.runtime.sync;
+  const seen = sync.syncedRev;
+  const baseRev = remote.base == null ? null : Math.min(remote.base, seen ?? remote.base);
+  const base = await historyGet(baseRev);
+  const { removed } = mergeLayouts(base, s.layout, remote);
+  await chrome.storage.local.set({ syncPending: remote });
+  sync.conflict = { remoteRev: remote.rev, remoteBase: remote.base ?? null, baseRev: base ? baseRev : null, removed, at: Date.now() };
+  sync.status = 'conflict';
+}
+
 function applyRemoteLayout(s, remote) {
-  s.layout = normalizeLayout(withLocalTitles(remote, s.layout));
+  setLayout(s, normalizeLayout(withLocalTitles(remote, s.layout)));
+}
+
+function setLayout(s, layout) {
+  s.layout = layout;
   lastLayoutKey = layoutKey(s.layout);
   pruneRuntime(s);
   Object.assign(s.runtime.sync, { status: 'ok', at: Date.now(), error: '' });
   scheduleAllGroups();
   if (s.runtime.bookmarks.enabled) scheduleBookmarks();
+}
+
+async function clearConflict(s) {
+  delete s.runtime.sync.conflict;
+  if (s.runtime.sync.status === 'conflict') s.runtime.sync.status = 'pending';
+  await chrome.storage.local.remove('syncPending');
 }
 
 let pullTimer = null;
@@ -609,8 +747,7 @@ function schedulePull(attempt = 0) {
       if (attempt < 5) schedulePull(attempt + 1); // other chunks are still arriving
       return;
     }
-    if (remote && remote.rev > s.layout.rev) applyRemoteLayout(s, remote);
-    else if (!remote || remote.rev < s.layout.rev) schedulePush();
+    if (!remote || (await takeRemote(s, remote))) schedulePush();
   }), 1500);
 }
 
@@ -2220,7 +2357,27 @@ const handlers = {
   pullSync: async s => {
     const remote = await readSyncLayout();
     if (!remote) throw new Error('Nothing has been synced yet.');
+    await clearConflict(s);
     applyRemoteLayout(s, remote);
+    await markSynced(s, s.layout);
+  },
+
+  // The sidebar's answer to askAboutRemote: keep this computer's layout, use
+  // the other computer's, or combine them.
+  resolveSync: async (s, { choice }) => {
+    const c = s.runtime.sync.conflict;
+    const { syncPending: remote } = await chrome.storage.local.get('syncPending');
+    await clearConflict(s);
+    if (!c || !remote) return;
+    if (choice === 'theirs') applyRemoteLayout(s, remote);
+    else if (choice === 'combine') setLayout(s, mergedLayout(await historyGet(c.baseRev), s.layout, remote).layout);
+    await markSynced(s, remote);
+    if (choice !== 'theirs') {
+      lastLayoutKey = ''; // a new revision, so it syncs out
+      clearTimeout(pushTimer);
+      await persist(s);
+      await pushSync(s);
+    }
   },
 };
 

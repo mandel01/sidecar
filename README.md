@@ -81,7 +81,7 @@ The extension ID stays `gkaleojfpcipaofanpfapmknhmfaeeko` on every computer beca
 
 - Sync goes through `chrome.storage.sync`, so it uses your Google account's Chrome Sync. Your layout isn't sent to any other server. The only request Sidecar makes on its own is the command bar's Google suggestions, which send what you type there to Google; turn them off in Settings.
 - Data is encrypted in transit and at rest by Google. For **end-to-end encryption**, where Google can't read it, set a sync passphrase: Settings → *You and Google* → *Sync and Google services* → *Encryption options* → **Encrypt synced data with your own sync passphrase**. That covers extension data as well as bookmarks and passwords.
-- If two computers change the layout at nearly the same time, the most recent change wins.
+- Changes made on different computers are combined, so a computer that's been off for a while doesn't undo what you changed elsewhere. If both changed the same thing, the computer that syncs it in second keeps its own version. If a computer more than a week behind (or one running an older Sidecar) sends changes, sync pauses and the sidebar asks whether to combine both, keep this computer's, or use theirs, with a button to export a backup first.
 - Chrome allows 100 KB of sync storage. The layout is compressed, so about a thousand pinned tabs and favorites fit. Settings → Sync shows how much is used and where it goes, and lists any very long addresses. From 80% full, a note above the bottom bar warns you. Over the limit, sync pauses until you free some space, for example by deleting pinned tabs or turning off *Sync page titles*.
 - **Backups:** Settings → *Export…* saves a JSON file, and *Import…* restores it. *Replace with synced layout* forces this computer to take the synced version.
 
@@ -179,6 +179,7 @@ So instead of "assign this space to the Work profile", you put your work spaces 
 | `switcher.html` / `.css` / `.js` | Recent-tab switcher window (`⌘E`) |
 | `commandbar.html` / `.css` / `.js` | Command bar window (`⌘T` recommended) |
 | `import.html` / `.css` / `.js` | Import from Arc page |
+| `syncmerge.js` | Combines two computers' layouts when syncing |
 | `arcimport.js` | Reads Arc's export and merges the chosen links into the layout (used by the import page and the service worker) |
 | `icons/` | Toolbar and extension icons |
 | `docs/` | Images used in this README (not loaded by Chrome) |

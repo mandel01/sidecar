@@ -628,6 +628,13 @@ dialog input.short { width: 90px; display: inline-block; margin: 0 6px 0 0; }
 .actions { display: flex; gap: 6px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
 .actions .spacer { flex: 1; }
 
+/* Sync needs your choice (openSyncConflictDialog): each choice a full-width
+   button with what it does below it. */
+.sync-conflict .backup { margin-top: 10px; }
+.sync-conflict .choices { margin-top: 14px; }
+.sync-conflict .choices .btn { display: block; width: 100%; margin-top: 10px; text-align: left; font-weight: 600; }
+.sync-conflict .choices p { margin: 4px 2px 0; }
+
 .btn {
   padding: 6px 12px;
   border-radius: 7px;
