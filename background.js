@@ -66,7 +66,7 @@ function normalizeRuntime(r = {}) {
     stale: Array.isArray(r.stale) ? r.stale : [], // bindings waiting to be re-matched after restart
     lastSpaceId: r.lastSpaceId || null,
     pollsSeen: r.pollsSeen || {},        // poll key -> when it was put in the Polls folder (see routePoll)
-    // + size, titleBytes (see pushSync), syncedRev (see takeRemote), conflict (see askAboutRemote)
+    // + size, titleBytes (see pushSync), syncedRev (see takeRemote), conflict (see askAboutRemote), quiet (see checkDevices)
     sync: r.sync || { status: 'pending', at: 0, error: '', bytes: 0 },
     bookmarks: r.bookmarks || { enabled: false, folderId: null, at: 0, error: '' }, // mirror to Other Bookmarks
   };
@@ -2701,6 +2701,30 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 // ---------------------------------------------------------------------------
+// Chrome sync may be paused ("Verify It's You"): Chrome doesn't tell
+// extensions, and Sidecar's sync writes still succeed, but stay on this
+// computer. So Sidecar watches the other devices on this Chrome profile
+// (computers, phones), which Chrome lists with when each last sent its open
+// tabs. None in 2 days: the sidebar says sync may be paused. Devices not
+// heard from in 30 days don't count, and with none, there's nothing to say.
+
+const QUIET_MS = 2 * 86400_000;
+const GONE_MS = 30 * 86400_000;
+
+async function checkDevices(s) {
+  const devices = await chrome.sessions.getDevices().catch(() => null);
+  if (!devices) return;
+  const now = Date.now();
+  const seen = devices
+    .map(d => Math.max(0, ...(d.sessions || []).map(x => (x.lastModified || 0) * 1000)))
+    .filter(t => now - t < GONE_MS);
+  const newest = seen.length ? Math.max(...seen) : 0;
+  // When the newest of them last synced, while that's over 2 days ago.
+  const quiet = newest && now - newest > QUIET_MS ? newest : 0;
+  if ((s.runtime.sync.quiet || 0) !== quiet) s.runtime.sync.quiet = quiet;
+}
+
+// ---------------------------------------------------------------------------
 // Auto-archive unpinned tabs
 
 function ensureAlarm() {
@@ -2722,6 +2746,7 @@ chrome.alarms.onAlarm.addListener(alarm => {
       for (const r of s.runtime.tabs) delete r.fresh;
     }
     await prunePolls(s);
+    await checkDevices(s);
     const hours = Number(s.layout.settings.archiveHours);
     if (!hours || hours <= 0) return;
     const limit = hours * 3600_000;
@@ -2784,9 +2809,9 @@ async function runCommand(s, command, tab) {
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
-  mutate(() => {});
+  mutate(checkDevices);
 });
 chrome.runtime.onStartup.addListener(() => {
   browserStartUntil = Date.now() + RECONCILE_MS;
-  mutate(() => {});
+  mutate(checkDevices);
 });

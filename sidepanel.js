@@ -984,6 +984,9 @@ const SYNC_LIMIT = 100_000;
 const kb = n => `${Math.round(n / 1000)} KB`;
 const syncUsed = () => Math.max(runtime?.sync?.size || 0, runtime?.sync?.bytes || 0);
 
+// No other device on this Chrome profile has synced lately (see checkDevices).
+const quietText = at => `Your other devices haven’t synced since ${new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}. If you’ve been using them, Chrome sync may be paused: look for “Verify It’s You” on Chrome’s profile button.`;
+
 function renderSyncBanner() {
   const banner = $('sync-banner');
   const sync = runtime?.sync || {};
@@ -1002,6 +1005,23 @@ function renderSyncBanner() {
   const over = sync.status === 'over' || used > SYNC_LIMIT;
   let dismissed = 0;
   try { dismissed = Number(localStorage.getItem('syncWarnDismissed')) || 0; } catch {}
+  let quietDismissed = 0;
+  try { quietDismissed = Number(localStorage.getItem('syncQuietDismissed')) || 0; } catch {}
+  if (!over && sync.quiet && sync.quiet !== quietDismissed) {
+    const text = Object.assign(document.createElement('span'), { className: 'text' });
+    const settings = Object.assign(document.createElement('a'), { textContent: 'Sync settings' });
+    settings.addEventListener('click', () => chrome.tabs.create({ url: 'chrome://settings/syncSetup' }));
+    text.append(`${quietText(sync.quiet)} `, settings);
+    const close = Object.assign(document.createElement('button'), { className: 'close', textContent: '×', title: 'Hide until another device syncs' });
+    close.addEventListener('click', () => {
+      try { localStorage.setItem('syncQuietDismissed', String(sync.quiet)); } catch {}
+      banner.hidden = true;
+    });
+    banner.replaceChildren(text, close);
+    banner.className = '';
+    banner.hidden = false;
+    return;
+  }
   if (!over && (pct < 80 || pct < dismissed + 5)) {
     banner.hidden = true;
     return;
@@ -1197,6 +1217,7 @@ function openSettingsDialog(section) {
     : sync.status === 'over' ? `Sync is paused: ${used} is over Chrome’s 100 KB limit. Delete some pinned tabs or favorites, or turn off syncing page titles.`
     : sync.status === 'error' ? `Sync error: ${sync.error}`
     : sync.conflict ? 'Sync is paused until you choose what to keep (see the note above the space icons).' : 'Waiting to sync…';
+  const statusText = sync.quiet && sync.status === 'ok' ? `${syncText}. ${quietText(sync.quiet)}` : syncText;
   const d = openDialog(`
     <form method="dialog">
       <h2>Settings</h2>
@@ -1312,7 +1333,7 @@ function openSettingsDialog(section) {
     : bm.error ? `Bookmark error: ${bm.error}`
     : bm.at ? `Updated ${timeAgo(bm.at)} ago` : 'Waiting to update…';
   const status = d.querySelector('.sync-status');
-  status.textContent = syncText;
+  status.textContent = statusText;
   renderSyncDetails(d);
   if (section === 'sync') d.querySelector('.sync-heading').scrollIntoView({ block: 'start' });
   const file = d.querySelector('input[type=file]');
