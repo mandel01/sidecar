@@ -506,6 +506,7 @@ function multiMenu(x, y) {
   const done = () => clearSelection();
   const pinnedIds = items.filter(i => i.kind === 'pinned').map(i => i.id);
   const tabsWord = k => k === 1 ? 'tab' : 'tabs';
+  const TabsWord = k => k === 1 ? 'Tab' : 'Tabs';
   // With a folder in the selection, only what makes sense for folders too.
   const hasFolder = items.some(i => i.folder);
   const tabs = selectedTabs(items);
@@ -516,12 +517,12 @@ function multiMenu(x, y) {
   const splitArgs = a?.kind === 'tab' || b?.kind !== 'tab' ? [b, a, 'right'] : [a, b, 'left'];
   showMenu(x, y, [
     tabs.length && { text: `Copy ${tabs.length} URLs`, run: () => navigator.clipboard.writeText(tabs.map(t => t.url).join('\n')).then(() => toast(`${tabs.length} URLs copied`)) },
-    !hasFolder && { text: `Duplicate ${n} tabs`, run: () => send({ type: 'duplicateMany', items: refs, windowId }) },
-    { text: `New folder with ${n} ${hasFolder ? 'items' : 'tabs'}`, run: async () => {
+    !hasFolder && { text: `Duplicate ${n} Tabs`, run: () => send({ type: 'duplicateMany', items: refs, windowId }) },
+    { text: `New Folder with ${n} ${hasFolder ? 'Items' : 'Tabs'}`, run: async () => {
       done();
       pendingRename = await send({ type: 'folderFrom', items: refs, spaceId: space.id });
     } },
-    !hasFolder && n === 2 && { text: 'Open in split view', run: () => {
+    !hasFolder && n === 2 && { text: 'Open in Split View', run: () => {
       done();
       const [item, target, side] = splitArgs;
       send({ type: 'split', item, target: { ...target, side }, windowId });
@@ -531,13 +532,13 @@ function multiMenu(x, y) {
       send({ type: 'moveMany', items: refs, target: { zone: 'space', spaceId: sp.id } }).then(smartSpaceToast);
     }),
     '-',
-    closable.length && { text: `Close ${closable.length} ${tabsWord(closable.length)}`, danger: !pinnedIds.length, run: () => { done(); send({ type: 'closeMany', items: closable }); } },
-    hasFolder && { text: `Delete ${n} items`, danger: true, run: () => {
+    closable.length && { text: `Close ${closable.length} ${TabsWord(closable.length)}`, danger: !pinnedIds.length, run: () => { done(); send({ type: 'closeMany', items: closable }); } },
+    hasFolder && { text: `Delete ${n} Items`, danger: true, run: () => {
       if (!confirm(`Delete ${n} items, including everything in the folders?`)) return;
       done();
       send({ type: 'deleteMany', items: refs });
     } },
-    !hasFolder && pinnedIds.length && { text: `Delete ${pinnedIds.length} pinned ${tabsWord(pinnedIds.length)}`, danger: true, run: () => {
+    !hasFolder && pinnedIds.length && { text: `Delete ${pinnedIds.length} Pinned ${TabsWord(pinnedIds.length)}`, danger: true, run: () => {
       if (!confirm(`Delete ${pinnedIds.length} pinned ${tabsWord(pinnedIds.length)}?`)) return;
       done();
       send({ type: 'deleteMany', items: pinnedIds.map(id => ({ kind: 'pinned', id })) });
@@ -751,7 +752,7 @@ function hideMenu() {
 function spaceTargets(kind, id, exclude, run = sp => send({ type: 'moveToSpace', kind, id, spaceId: sp.id }).then(smartSpaceToast)) {
   const others = layout.spaces.filter(sp => sp.id !== exclude);
   if (!others.length) return null;
-  return { text: 'Move to space', sub: others.map(sp => ({ text: `${sp.icon || '•'}  ${sp.name}`, run: () => run(sp) })) };
+  return { text: 'Move to Space', sub: others.map(sp => ({ text: `${sp.icon || '•'}  ${sp.name}`, run: () => run(sp) })) };
 }
 
 function copy(url) {
@@ -763,7 +764,7 @@ function urlMenu(id, item) {
   return { text: 'URL', sub: [
     { text: 'Copy', run: () => copy(item.url) },
     { text: 'Edit…', run: () => editEntryUrl(id, item) },
-    item.live && { text: 'Set to current page', run: () => send({ type: 'setEntryUrl', id }) },
+    item.live && { text: 'Set to Current Page', run: () => send({ type: 'setEntryUrl', id }) },
   ] };
 }
 
@@ -799,14 +800,14 @@ function rowMenu(row, x, y) {
   } else if (item.folder) {
     const tabs = selectedTabs([{ kind, id, folder: true }]);
     const open = tabs.filter(t => t.open).map(({ kind, id }) => ({ kind, id }));
-    const word = k => k === 1 ? 'tab' : 'tabs';
+    const word = k => k === 1 ? 'Tab' : 'Tabs';
     showMenu(x, y, [
       rename,
-      { text: 'New folder inside', run: () => newFolder(id) },
+      { text: 'New Subfolder', run: () => newFolder(id) },
       tabs.length && { text: `Copy ${tabs.length} ${tabs.length === 1 ? 'URL' : 'URLs'}`, run: () => navigator.clipboard.writeText(tabs.map(t => t.url).join('\n')).then(() => toast(`${tabs.length} ${tabs.length === 1 ? 'URL' : 'URLs'} copied`)) },
       spaceTargets('pinned', id, space.id),
       '-',
-      open.length && { text: `Close ${open.length} open ${word(open.length)}`, run: () => send({ type: 'closeMany', items: open }) },
+      open.length && { text: `Close ${open.length} Open ${word(open.length)}`, run: () => send({ type: 'closeMany', items: open }) },
       { text: 'Delete', danger: true, run: () => confirmAction(`Delete “${item.node.name}” and everything in it?`, () => send({ type: 'deleteEntry', id })) },
     ]);
   } else {
@@ -834,32 +835,32 @@ function splitHalfMenu(row, splitEl, item, space) {
     { text: 'Rename', run: () => startRename(row) },
     pinned ? urlMenu(id, item) : { text: 'Copy URL', run: () => copy(item.url) },
     '-',
-    { label: 'Split view' },
-    { text: 'Swap sides', run: () => send({ type: 'swapSplit', id: split }) },
-    { text: 'Separate split view', run: () => send({ type: 'unsplit', id: split }) },
+    { label: 'Split View' },
+    { text: 'Swap Sides', run: () => send({ type: 'swapSplit', id: split }) },
+    { text: 'Separate Split View', run: () => send({ type: 'unsplit', id: split }) },
     pinned
-      ? { text: 'Unpin split view', run: () => moveSplit({ zone: 'unpinned', position: 'start' }) }
-      : { text: 'Pin split view', run: () => moveSplit({ zone: 'pinned', position: 'end' }) },
+      ? { text: 'Unpin Split View', run: () => moveSplit({ zone: 'unpinned', position: 'start' }) }
+      : { text: 'Pin Split View', run: () => moveSplit({ zone: 'pinned', position: 'end' }) },
     spaceTargets('split', split, space.id),
     '-',
-    pinned && item.live && { text: 'Close tab', run: () => send({ type: 'minimize', id }) },
-    pinned && { text: 'Close split view', run: () => send({ type: 'minimize', id: split }) },
-    pinned && { text: 'Delete tab', danger: true, run: () => send({ type: 'deleteEntry', id }) },
-    pinned && { text: 'Delete split view', danger: true, run: () => send({ type: 'deleteEntry', id: split }) },
-    !pinned && { text: 'Close tab', danger: true, run: () => send({ type: 'closeTab', id }) },
+    pinned && item.live && { text: 'Close Tab', run: () => send({ type: 'minimize', id }) },
+    pinned && { text: 'Close Split View', run: () => send({ type: 'minimize', id: split }) },
+    pinned && { text: 'Delete Tab', danger: true, run: () => send({ type: 'deleteEntry', id }) },
+    pinned && { text: 'Delete Split View', danger: true, run: () => send({ type: 'deleteEntry', id: split }) },
+    !pinned && { text: 'Close Tab', danger: true, run: () => send({ type: 'closeTab', id }) },
   ];
 }
 
 function spaceMenu(x, y, space) {
   const i = layout.spaces.findIndex(s => s.id === space.id);
   showMenu(x, y, [
-    { text: 'Edit space…', run: () => openSpaceDialog(space) },
-    { text: 'New folder', run: () => newFolder(null) },
-    { text: 'Archive unpinned tabs', run: () => send({ type: 'clearSpace', spaceId: space.id }) },
-    i > 0 && { text: 'Move space left', run: () => send({ type: 'reorderSpace', id: space.id, dir: -1 }) },
-    i < layout.spaces.length - 1 && { text: 'Move space right', run: () => send({ type: 'reorderSpace', id: space.id, dir: 1 }) },
+    { text: 'Edit Space…', run: () => openSpaceDialog(space) },
+    { text: 'New Folder', run: () => newFolder(null) },
+    { text: 'Archive Unpinned Tabs', run: () => send({ type: 'clearSpace', spaceId: space.id }) },
+    i > 0 && { text: 'Move Space Left', run: () => send({ type: 'reorderSpace', id: space.id, dir: -1 }) },
+    i < layout.spaces.length - 1 && { text: 'Move Space Right', run: () => send({ type: 'reorderSpace', id: space.id, dir: 1 }) },
     layout.spaces.length > 1 && '-',
-    layout.spaces.length > 1 && { text: 'Delete space', danger: true, run: () => confirmDeleteSpace(space) },
+    layout.spaces.length > 1 && { text: 'Delete Space', danger: true, run: () => confirmDeleteSpace(space) },
   ]);
 }
 
@@ -1511,8 +1512,8 @@ document.addEventListener('contextmenu', e => {
   }
   if (e.target.closest('#pinned, #space-header')) {
     showMenu(e.clientX, e.clientY, [
-      { text: 'New folder', run: () => newFolder(null) },
-      { text: 'Edit space…', run: () => openSpaceDialog(currentSpace()) },
+      { text: 'New Folder', run: () => newFolder(null) },
+      { text: 'Edit Space…', run: () => openSpaceDialog(currentSpace()) },
     ]);
   }
 });
