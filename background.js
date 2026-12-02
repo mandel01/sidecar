@@ -471,6 +471,11 @@ async function applyGroups(s, windowId) {
     let gid = s.runtime.groups[key];
     const group = gid != null ? await chrome.tabGroups.get(gid).catch(() => null) : null;
     if (!group || group.windowId !== windowId) gid = null;
+    // Lost track of it (group ids change when Chrome restarts): carry on with a
+    // group already holding this space's tabs, such as the one Chrome restored.
+    // A new group would empty that one, and Chrome keeps every emptied group
+    // as a saved group on the bookmarks bar, synced to every computer.
+    if (gid == null) gid = reusableGroup(s, win, spId, list);
     try {
       if (gid == null) {
         gid = await chrome.tabs.group({ tabIds: list.map(t => t.id), createProperties: { windowId } });
@@ -489,6 +494,18 @@ async function applyGroups(s, windowId) {
       await chrome.tabGroups.update(gid, { title, color: space.color, collapsed }).catch(e => console.warn(e));
     }
   }
+}
+
+// The group most of a space's tabs are in, if everything in it is from that
+// space and no other space in the window is using it.
+function reusableGroup(s, win, spId, list) {
+  const taken = new Set(Object.entries(s.runtime.groups)
+    .filter(([key]) => key.startsWith(`${win.id}:`) && key !== `${win.id}:${spId}`).map(([, gid]) => gid));
+  const count = new Map();
+  for (const t of list) if (t.groupId !== -1 && !taken.has(t.groupId)) count.set(t.groupId, (count.get(t.groupId) || 0) + 1);
+  const best = [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  if (best == null) return null;
+  return win.tabs.every(t => t.groupId !== best || spaceOfTab(s, t.id) === spId) ? best : null;
 }
 
 async function ungroupAll(s) {
