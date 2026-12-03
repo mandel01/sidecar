@@ -292,6 +292,12 @@ function renderFavorites() {
     if (unread) tile.append(Object.assign(document.createElement('span'), { className: 'badge', textContent: unread }));
     const sound = soundButton(live);
     if (sound) tile.append(sound);
+    // −, on hover: closes the tab, keeping the favorite (like a pinned tab's −).
+    if (live) {
+      const close = Object.assign(document.createElement('button'), { className: 'hover-btn', textContent: '−', title: 'Close tab' });
+      close.dataset.action = 'minimize';
+      tile.append(close);
+    }
     return tile;
   }));
 }
@@ -328,7 +334,7 @@ function pinnedRow(n, depth) {
     asleep: !live,
     depth,
     action: live ? 'minimize' : 'delete',
-    actionTitle: live ? 'Close tab (stays pinned)' : 'Remove pinned tab',
+    actionTitle: live ? 'Close tab' : 'Remove pinned tab',
   });
 }
 

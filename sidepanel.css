@@ -241,6 +241,25 @@ body.dragging #favorites:empty::after {
 }
 .fav .audible svg { width: 13px; height: 13px; }
 
+/* Close (−) on an open favorite: the speaker's twin, against the icon's top
+   right corner, shown on hover. It covers the unread count meanwhile. */
+.fav .hover-btn {
+  position: absolute;
+  left: calc(50% + 3px);
+  bottom: calc(50% + 1px);
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  font-size: 15px;
+  color: var(--text);
+}
+.fav:hover .hover-btn { display: grid; }
+.fav:hover .badge { visibility: hidden; }
+.fav .hover-btn:hover {
+  background: color-mix(in srgb, var(--space) 22%, transparent);
+  backdrop-filter: blur(3px);
+}
+
 /* Speakers (tabs and the bottom bar): waves while playing; muted, a red line. */
 .speaker .slash { display: none; }
 .speaker.muted .waves, .speaker.quiet .waves { display: none; }
