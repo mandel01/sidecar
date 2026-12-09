@@ -2380,6 +2380,19 @@ const handlers = {
     await markSynced(s, s.layout);
   },
 
+  // For the sidebar's sync choice: this computer's layout, the other one's,
+  // and the two combined, so it can show what each choice would change.
+  syncPreview: async s => {
+    const c = s.runtime.sync.conflict;
+    const { syncPending: remote } = await chrome.storage.local.get('syncPending');
+    if (!c || !remote) return null;
+    return {
+      local: s.layout,
+      remote: normalizeLayout(withLocalTitles(structuredClone(remote), s.layout)),
+      combined: mergedLayout(await historyGet(c.baseRev), s.layout, remote).layout,
+    };
+  },
+
   // The sidebar's answer to askAboutRemote: keep this computer's layout, use
   // the other computer's, or combine them.
   resolveSync: async (s, { choice }) => {

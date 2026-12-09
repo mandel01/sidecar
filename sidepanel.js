@@ -1070,6 +1070,110 @@ async function exportBackup() {
 // Another computer's layout that Sidecar won't combine without asking: it's
 // been behind for a while, or its version of Sidecar doesn't say what it was
 // built from (see takeRemote in background.js).
+// What going from one layout to another would change: spaces, folders, pinned
+// tabs and favorites added, removed, renamed, readdressed or moved, and
+// settings. Something inside a folder or space that's added or removed with
+// it counts toward that, not on its own.
+function layoutChanges(from, to) {
+  const spaceName = sp => `${sp.icon ? sp.icon + ' ' : ''}${sp.name}`;
+  // id -> { n, type, owner (the folder or space holding it), path (where, by name) }
+  const index = l => {
+    const m = new Map();
+    const visit = (nodes, owner, path) => {
+      for (const n of nodes) {
+        if (n.type === 'split') { visit(n.children, owner, path); continue; }
+        m.set(n.id, { n, type: n.type === 'folder' ? 'folder' : 'tab', owner, path });
+        if (n.type === 'folder') visit(n.children, n.id, [...path, n.name]);
+      }
+    };
+    for (const sp of l.spaces) {
+      m.set(sp.id, { n: sp, type: 'space', owner: null, path: [] });
+      visit(sp.pinned, sp.id, [spaceName(sp)]);
+    }
+    visit(l.favorites, 'fav', ['★ Favorites']);
+    return m;
+  };
+  const A = index(from), B = index(to);
+  const label = e => e.type === 'space' ? spaceName(e.n) : e.type === 'folder' ? e.n.name : e.n.customTitle || e.n.title || hostOf(e.n.url);
+  const tabsIn = (m, id) => [...m.values()].filter(e => e.type === 'tab' && inside(m, e, id)).length;
+  const inside = (m, e, id) => { for (let o = e.owner; o; o = m.get(o)?.owner) if (o === id) return true; return false; };
+  const item = (e, change, extra = {}) => ({ change, type: e.type, label: label(e), url: e.n.url, where: e.path.join(' › '), ...extra });
+  const out = [];
+  const onlyIn = (X, Y, change) => {
+    for (const [id, e] of X) {
+      if (Y.has(id) || (e.owner && e.owner !== 'fav' && !Y.has(e.owner))) continue; // goes with its folder or space
+      out.push(item(e, change, e.type === 'tab' ? {} : { count: tabsIn(X, id) }));
+    }
+  };
+  onlyIn(B, A, 'added');
+  onlyIn(A, B, 'removed');
+  for (const [id, b] of B) {
+    const a = A.get(id);
+    if (!a || a.type !== b.type) continue;
+    const was = label(a), now = label(b);
+    const named = b.type === 'tab' ? (a.n.customTitle || '') !== (b.n.customTitle || '') : was !== now;
+    if (named) out.push(item(b, 'renamed', { was }));
+    if (b.type === 'tab' && a.n.url !== b.n.url) out.push(item(b, 'readdressed', { was: a.n.url }));
+    if (b.type !== 'space' && a.owner !== b.owner) out.push(item(b, 'moved', { was: a.path.join(' › ') }));
+  }
+  const differ = settingChanges(from.settings || {}, to.settings || {});
+  if (differ.length) out.push({ change: 'settings', type: 'settings', label: 'Settings', detail: differ.join('; ') });
+  return out;
+}
+
+// "Archive after: 12 → 24 hours", "Polls folder: off → on", by Settings' names.
+const SETTING_NAMES = {
+  archiveHours: 'Archive after', compactTitles: 'Compact tab names', groupTabsBySpace: 'Tab groups',
+  googleSuggest: 'Google suggestions', smartSpaceRules: 'Smart Spaces rules', syncTitles: 'Sync page titles', pinPolls: 'Polls folder',
+};
+function settingChanges(a, b) {
+  const show = (k, v) => k === 'archiveHours' ? (v ? `${v} hours` : 'never') : typeof v === 'boolean' ? (v ? 'on' : 'off') : null;
+  const out = [];
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (JSON.stringify(a[k]) === JSON.stringify(b[k])) continue;
+    const from = show(k, a[k]), to = show(k, b[k]);
+    out.push(`${SETTING_NAMES[k] || k}${from != null && to != null ? `: ${from} → ${to}` : ' changed'}`);
+  }
+  return out;
+}
+
+// One computer's changes for a choice: a count line, then the list.
+function changesBlock(who, changes) {
+  const block = document.createElement('div');
+  block.className = 'changes';
+  const counts = ['added', 'removed', 'renamed', 'moved', 'readdressed']
+    .map(c => [c, changes.filter(x => x.change === c).length]).filter(([, n]) => n)
+    .map(([c, n]) => `${n} ${c === 'readdressed' ? 'new address' + (n === 1 ? '' : 'es') : c}`);
+  if (changes.some(x => x.change === 'settings')) counts.push('settings');
+  block.append(Object.assign(document.createElement('div'), { className: 'who', textContent: `${who}: ${counts.join(' · ') || 'no changes'}` }));
+  if (!changes.length) return block;
+  const list = document.createElement('ul');
+  const MARK = { added: '+', removed: '−', renamed: '✎', moved: '→', readdressed: '✎', settings: '⚙' };
+  for (const x of changes) {
+    const li = document.createElement('li');
+    li.className = x.change;
+    li.append(Object.assign(document.createElement('span'), { className: 'mark', textContent: MARK[x.change] }));
+    if (x.type === 'tab') li.append(makeIcon(faviconFor(x.url)));
+    else if (x.type === 'folder') li.insertAdjacentHTML('beforeend', FOLDER_SVG.closed);
+    else if (x.type === 'settings') li.append(Object.assign(document.createElement('span'), { className: 'favicon' }));
+    const text = document.createElement('span');
+    text.className = 'text';
+    const what = x.type === 'space' ? 'Space ' : x.type === 'folder' ? 'Folder ' : '';
+    text.append(Object.assign(document.createElement('span'), { className: 'name', textContent: `${what}${x.label}` }));
+    const contents = x.count ? `, with ${x.count} ${x.count === 1 ? 'tab' : 'tabs'}` : '';
+    const detail = x.change === 'renamed' ? `was “${x.was}”`
+      : x.change === 'moved' ? `from ${x.was} to ${x.where}`
+      : x.change === 'readdressed' ? `address changed from ${x.was}`
+      : x.change === 'settings' ? x.detail
+      : `${x.change === 'added' ? 'added' : 'removed'}${x.where ? ` in ${x.where}` : ''}${contents}`;
+    text.append(Object.assign(document.createElement('span'), { className: 'detail', textContent: detail }));
+    li.append(text);
+    list.append(li);
+  }
+  block.append(list);
+  return block;
+}
+
 function openSyncConflictDialog() {
   const c = runtime?.sync?.conflict;
   if (!c) return;
@@ -1080,7 +1184,7 @@ function openSyncConflictDialog() {
   const combine = c.baseRev
     ? `Keeps the changes made on both computers.${c.removed ? ` The other computer deleted ${c.removed} pinned ${c.removed === 1 ? 'item' : 'items'} you have here, which would go.` : ''}`
     : 'Keeps everything from both computers. Anything deleted on just one of them comes back.';
-  openDialog(`
+  const d = openDialog(`
     <form method="dialog" class="sync-conflict">
       <h2>Sync needs your choice</h2>
       <p>${escapeHtml(why)} Sync is paused until you choose.</p>
@@ -1088,10 +1192,13 @@ function openSyncConflictDialog() {
       <div class="choices">
         <button class="btn primary" value="combine">Combine Both</button>
         <p>${escapeHtml(combine)}</p>
+        <div class="preview" data-for="combine"></div>
         <button class="btn" value="mine">Keep This Computer’s</button>
         <p>Every computer gets this one’s spaces, pinned tabs, favorites and settings. The other computer’s changes are dropped.</p>
+        <div class="preview" data-for="mine"></div>
         <button class="btn" value="theirs">Use Theirs</button>
         <p>This computer takes the other one’s. Changes made here that it hadn’t seen are dropped.</p>
+        <div class="preview" data-for="theirs"></div>
       </div>
       <div class="actions">
         <span class="spacer"></span>
@@ -1099,9 +1206,19 @@ function openSyncConflictDialog() {
       </div>
     </form>`, value => {
     if (['mine', 'theirs', 'combine'].includes(value)) send({ type: 'resolveSync', choice: value });
-  }).querySelector('[data-act="backup"]').addEventListener('click', e => {
+  });
+  d.querySelector('[data-act="backup"]').addEventListener('click', e => {
     exportBackup().then(() => { e.target.textContent = 'Backup Saved to Downloads'; });
   });
+  // Under each choice, what it would change on each computer.
+  send({ type: 'syncPreview' }).then(p => {
+    if (!p || !d.open) return;
+    const here = 'This computer', there = 'Other computer';
+    const fill = (choice, blocks) => d.querySelector(`.preview[data-for="${choice}"]`)?.append(...blocks);
+    fill('combine', [changesBlock(here, layoutChanges(p.local, p.combined)), changesBlock(there, layoutChanges(p.remote, p.combined))]);
+    fill('mine', [changesBlock(here, []), changesBlock(there, layoutChanges(p.remote, p.local))]);
+    fill('theirs', [changesBlock(here, layoutChanges(p.local, p.remote)), changesBlock(there, [])]);
+  }).catch(() => {});
 }
 
 // Roughly how much of the synced data each space and Favorites account for:
