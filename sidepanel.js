@@ -323,9 +323,26 @@ function splitRow(section, id, halves, depth) {
   return wrap;
 }
 
+// The tabs in the Polls folder that leave it after 30 days (see prunePolls in
+// background.js): the first folder named Polls, while the setting is on.
+let pollsCache = { layout: null, ids: new Set() };
+function pollsFolderTabs() {
+  if (pollsCache.layout === layout) return pollsCache.ids;
+  let folder = null;
+  if (layout.settings.pinPolls) {
+    for (const sp of layout.spaces) {
+      walk(sp.pinned, n => { if (!folder && n.type === 'folder' && n.name.trim().toLowerCase() === 'polls') folder = n; });
+      if (folder) break;
+    }
+  }
+  pollsCache = { layout, ids: new Set((folder?.children || []).filter(c => c.type === 'tab').map(c => c.id)) };
+  return pollsCache.ids;
+}
+const POLL_DAYS = 30;
+
 function pinnedRow(n, depth) {
   const live = boundTab(n.id);
-  return tabRow({
+  const row = tabRow({
     kind: 'pinned',
     id: n.id,
     title: displayTitle(n.customTitle, live, n.title, n.url),
@@ -336,6 +353,12 @@ function pinnedRow(n, depth) {
     action: live ? 'minimize' : 'delete',
     actionTitle: live ? 'Close tab' : 'Remove pinned tab',
   });
+  if (n.pollAdded && pollsFolderTabs().has(n.id)) {
+    const at = new Date(n.pollAdded + POLL_DAYS * 86400_000);
+    const sameYear = at.getFullYear() === new Date().getFullYear();
+    row.title += `\nWill be removed on ${at.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) })}`;
+  }
+  return row;
 }
 
 function recordRow(r) {
