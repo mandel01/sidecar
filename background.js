@@ -2435,7 +2435,7 @@ chrome.tabs.onCreated.addListener(tab => mutate(async s => {
   if (Date.now() < reconcileUntil) rec.fresh = true;
   insertRecordAt(s, rec, after, after ? 'after' : 'start');
   scheduleGroups(tab.windowId);
-  if (!rec.fresh && await routePoll(s, rec, tab, tabUrl(tab))) return;
+  if (await routePoll(s, rec, tab, tabUrl(tab))) return;
   // Maybe a link from another app, for Smart Spaces. New Tabs never are.
   if (Date.now() >= browserStartUntil && !isNewTabUrl(tabUrl(tab))) setTimeout(() => smartCheck(tab.id), SMART_CHECK_MS);
 }));
@@ -2498,6 +2498,9 @@ const POLL_SITES = [
   [/(^|\.)lettucemeet\.com$/, u => u.pathname.match(/^\/l\/([\w-]+)/)?.[1]],
   [/(^|\.)crab\.fit$/, u => u.pathname.match(/^\/([a-z0-9-]+-\d{4,})\/?$/i)?.[1]],
   [/(^|\.)xoyondo\.com$/, u => u.pathname.match(/^\/(?:dp|ap)\/([\w-]+)/)?.[1]],
+  // strawpoll.com/<id>, /polls/<id> or short links like /r/<id>. Ids mix in
+  // capitals or digits, which tells them from the site's own pages (/pricing).
+  [/(^|\.)strawpoll\.com$/, u => u.pathname.match(/^\/(?:polls\/|[a-z]\/)?([A-Za-z0-9]{7,})(?:\/|$)/)?.[1]?.match(/^(?=.*[A-Z0-9])[A-Za-z0-9]+$/)?.[0]],
 ];
 const NOT_WHENISGOOD = new Set(['create', 'about', 'login', 'logout', 'signup', 'pricing', 'contact', 'privacy', 'terms']);
 
@@ -2586,7 +2589,7 @@ chrome.webNavigation?.onBeforeNavigate.addListener(({ tabId, frameId, url }) => 
   if (frameId !== 0 || !pollKey(url)) return;
   mutate(async s => {
     const rec = recordForTab(s, tabId);
-    const tab = rec && !rec.fresh && await chrome.tabs.get(tabId).catch(() => null);
+    const tab = rec && await chrome.tabs.get(tabId).catch(() => null);
     if (tab && await routePoll(s, rec, tab, url)) delete rec.smartUntil;
   });
 });
@@ -2622,7 +2625,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
       if (change.url && rec.fresh && Date.now() < reconcileUntil && tryClaim(s, tab, rec)) return;
       rec.url = tab.url || rec.url;
       rec.title = tab.title || rec.title;
-      if (change.url && !rec.fresh && await routePoll(s, rec, tab, change.url)) {
+      if (change.url && await routePoll(s, rec, tab, change.url)) {
         delete rec.smartUntil;
         return;
       }
