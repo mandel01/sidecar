@@ -190,14 +190,18 @@ function suggest() {
 }
 
 // Every typed word has to appear; words at the start of the name, or of a word
-// in it, count for more.
-function score(text, words) {
+// in it, count for more. shown is the part of text the list shows (a command's
+// name, not its extra keywords): a word found there counts a little more, so
+// typing what's on screen puts that item first.
+function score(text, words, shown = text) {
   const t = text.toLowerCase();
+  const s = shown.toLowerCase();
   let total = 0;
   for (const w of words) {
     const i = t.indexOf(w);
     if (i < 0) return 0;
-    total += i === 0 ? 3 : /[\s/.\-“]/.test(t[i - 1]) ? 2 : 1;
+    total += i === 0 ? 3 : /[^a-z0-9]/.test(t[i - 1]) ? 2 : 1;
+    if (s.includes(w)) total += 0.5;
   }
   return total;
 }
@@ -209,13 +213,13 @@ function build() {
 
   const words = q.toLowerCase().split(/\s+/);
   const found = [];
-  const add = (text, rank, item) => {
-    const sc = score(text, words);
+  const add = (text, rank, item, shown) => {
+    const sc = score(text, words, shown);
     if (sc) found.push({ sc, rank, item });
   };
   // Where a pinned tab lives: its space, then any folders it's in.
   const place = x => [x.space, ...(x.folders || [])].filter(Boolean).join(' › ');
-  for (const c of commands()) add(`${c.name} ${c.keys || ''}`, 0, fromCommand(c));
+  for (const c of commands()) add(`${c.name} ${c.keys || ''}`, 0, fromCommand(c), c.name);
   for (const t of data?.tabs || []) {
     add(`${t.title} ${hostOf(t.url)}`, 1, { title: t.title, url: t.url, live: t, hint: `${hostOf(t.url)}  ${place(t)}`, color: t.color, cmd: { action: 'focus-tab', arg: t.tabId } });
   }
