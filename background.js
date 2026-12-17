@@ -2629,6 +2629,20 @@ chrome.tabs.onRemoved.addListener((tabId, info) => {
   });
 });
 
+// A title worth keeping for a pinned tab. Chrome shows just the address, or
+// the site's address ("127.0.0.1"), while a page has no title yet and on its
+// "can't be reached" error page; saving that would replace the real one.
+function realTitle(tab) {
+  const t = (tab.title || '').trim();
+  if (!t || t === tab.url) return false;
+  try {
+    const u = new URL(tab.url);
+    return t !== u.host && t !== u.hostname && t !== u.hostname.replace(/^www\./, '');
+  } catch {
+    return true;
+  }
+}
+
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if ('splitViewId' in change) scheduleSplitCheck(tabId);
   if (!('url' in change) && !('title' in change)) return;
@@ -2654,7 +2668,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
     const b = s.runtime.bindings[eid];
     b.url = tab.url || b.url;
     const e = findEntry(s, eid);
-    if (e && tab.title && tab.title !== tab.url && sameUrl(tab.url, e.entry.url)) e.entry.title = tab.title;
+    if (e && realTitle(tab) && sameUrl(tab.url, e.entry.url)) e.entry.title = tab.title;
   });
 });
 
