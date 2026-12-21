@@ -2745,30 +2745,66 @@ async function forgetWindow(s, windowId) {
 chrome.storage.onChanged.addListener((changes, area) => {
   // Chunks can arrive after the meta item, so any of them restarts the pull.
   if (area === 'sync' && Object.keys(changes).some(k => k === META_KEY || k.startsWith(CHUNK_PREFIX))) schedulePull();
+  // Another computer's heartbeat: the note can go straight away.
+  if (area === 'sync' && Object.keys(changes).some(k => k.startsWith(BEAT_PREFIX))) mutate(checkDevices);
 });
 
 // ---------------------------------------------------------------------------
 // Chrome sync may be paused ("Verify It's You"): Chrome doesn't tell
 // extensions, and Sidecar's sync writes still succeed, but stay on this
-// computer. So Sidecar watches the other devices on this Chrome profile
-// (computers, phones), which Chrome lists with when each last sent its open
-// tabs. None in 2 days: the sidebar says sync may be paused. Devices not
-// heard from in 30 days don't count, and with none, there's nothing to say.
+// computer. So Sidecar listens for the other devices on this Chrome profile:
+// Sidecar on each computer writes a small "still here" time to sync every few
+// hours, and Chrome lists devices (phones too) with when they last sent their
+// open tabs, though that can lag well behind. Nothing from any of them in a
+// week: the sidebar says sync may be paused. Devices not heard from in 30
+// days don't count, and with none, there's nothing to say.
 
-const QUIET_MS = 2 * 86400_000;
+const QUIET_MS = 7 * 86400_000;
 const GONE_MS = 30 * 86400_000;
+const BEAT_PREFIX = 'beat_';
+const BEAT_EVERY = 6 * 3600_000;
+const SETTLE_MS = 15 * 60_000;
+const SETTLE_GAP_MS = 30 * 60_000;
+
+// This computer's own id, for its heartbeat.
+let deviceId = null;
+async function myDeviceId() {
+  if (deviceId) return deviceId;
+  const got = await chrome.storage.local.get('deviceId');
+  deviceId = got.deviceId || uid();
+  if (!got.deviceId) await chrome.storage.local.set({ deviceId });
+  return deviceId;
+}
+
+// Writes this computer's heartbeat when due, drops those of computers gone
+// 60 days, and returns the other computers' latest times.
+async function heartbeat() {
+  const key = BEAT_PREFIX + await myDeviceId();
+  const all = await chrome.storage.sync.get(null);
+  const now = Date.now();
+  if (now - (Number(all[key]) || 0) > BEAT_EVERY) await chrome.storage.sync.set({ [key]: now }).catch(() => {});
+  const others = Object.entries(all).filter(([k]) => k.startsWith(BEAT_PREFIX) && k !== key);
+  const gone = others.filter(([, t]) => now - t > 2 * GONE_MS).map(([k]) => k);
+  if (gone.length) await chrome.storage.sync.remove(gone).catch(() => {});
+  return others.map(([, t]) => Number(t) || 0);
+}
 
 async function checkDevices(s) {
-  const devices = await chrome.sessions.getDevices().catch(() => null);
-  if (!devices) return;
+  const beats = await heartbeat().catch(() => []);
+  const devices = await chrome.sessions.getDevices().catch(() => []);
   const now = Date.now();
-  const seen = devices
-    .map(d => Math.max(0, ...(d.sessions || []).map(x => (x.lastModified || 0) * 1000)))
+  const seen = [...beats, ...devices.map(d => Math.max(0, ...(d.sessions || []).map(x => (x.lastModified || 0) * 1000)))]
     .filter(t => now - t < GONE_MS);
   const newest = seen.length ? Math.max(...seen) : 0;
-  // When the newest of them last synced, while that's over 2 days ago.
-  const quiet = newest && now - newest > QUIET_MS ? newest : 0;
-  if ((s.runtime.sync.quiet || 0) !== quiet) s.runtime.sync.quiet = quiet;
+  // Just started, or back from sleep (no check for half an hour): give Chrome
+  // sync 15 minutes to bring in what the other devices sent meanwhile.
+  const sync = s.runtime.sync;
+  if (!sync.lastCheck || now - sync.lastCheck > SETTLE_GAP_MS) sync.awakeSince = now;
+  sync.lastCheck = now;
+  const settling = now - sync.awakeSince < SETTLE_MS;
+  // When another device was last heard from, while that's over a week ago.
+  const quiet = !settling && newest && now - newest > QUIET_MS ? newest : 0;
+  if ((sync.quiet || 0) !== quiet) sync.quiet = quiet;
 }
 
 // ---------------------------------------------------------------------------
